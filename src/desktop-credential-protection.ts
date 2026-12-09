@@ -1720,9 +1720,43 @@ function compareVersionNamesDesc(a: string, b: string): number {
 }
 
 /**
+ * Read the `executable` filename from WorkBuddy 5.12.3+'s
+ * `.versioned-layout-complete.json` manifest when present and safe.
+ */
+function readVersionedLayoutExecutable(versionDir: string): string | undefined {
+  let raw: string
+  try {
+    raw = readFileSync(join(versionDir, '.versioned-layout-complete.json'), 'utf8')
+  } catch {
+    return undefined
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return undefined
+  }
+  if (typeof parsed !== 'object' || parsed === null) return undefined
+  const exe = (parsed as Record<string, unknown>)['executable']
+  if (typeof exe !== 'string') return undefined
+  const trimmed = exe.trim()
+  if (
+    trimmed === ''
+    || trimmed.includes('/')
+    || trimmed.includes('\\')
+    || trimmed.includes('..')
+    || !trimmed.toLowerCase().endsWith('.exe')
+  ) {
+    return undefined
+  }
+  return trimmed
+}
+
+/**
  * Resolve a WorkBuddy 5.12.3+ launcher install where the root exe delegates to
- * `versions/<ver>/<exe>` containing the real Electron binary, `version`, and
- * `resources/app.asar`.
+ * `versions/<ver>/<exe>` (for example `WorkBuddy-app.exe` declared in
+ * `.versioned-layout-complete.json`) containing the real Electron binary,
+ * `version`, and `resources/app.asar`.
  */
 function resolveVersionedWindowsCandidate(
   launcherPath: string,
@@ -1738,15 +1772,27 @@ function resolveVersionedWindowsCandidate(
     return isENOENT(error) ? undefined : 'unresolved'
   }
 
+  const launcherName = basename(launcherPath)
+  const appVariantName = launcherName.replace(/\.exe$/iu, '-app.exe')
+
   let sawUnresolved = false
   for (const entry of [...entries].sort(compareVersionNamesDesc)) {
-    const versionedExe = join(versionsDir, entry, basename(launcherPath))
-    const inspection = inspectWindowsElectronCandidate(versionedExe, platform, exeBasename)
-    if (inspection === 'unresolved') {
-      sawUnresolved = true
-      continue
+    const versionDir = join(versionsDir, entry)
+    const manifestExe = readVersionedLayoutExecutable(versionDir)
+    const exeNames = [...new Set([
+      ...(manifestExe === undefined ? [] : [manifestExe]),
+      launcherName,
+      appVariantName,
+    ])]
+    for (const exeName of exeNames) {
+      const versionedExe = join(versionDir, exeName)
+      const inspection = inspectWindowsElectronCandidate(versionedExe, platform, exeName.toLowerCase())
+      if (inspection === 'unresolved') {
+        sawUnresolved = true
+        continue
+      }
+      if (inspection !== undefined) return inspection
     }
-    if (inspection !== undefined) return inspection
   }
   return sawUnresolved ? 'unresolved' : undefined
 }
