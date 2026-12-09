@@ -821,3 +821,46 @@ describe('readWindowsRegistryUserEnv and expandWindowsEnv', () => {
     expect(exec).not.toHaveBeenCalled()
   })
 })
+
+describe('WorkBuddy 5.12.3+ launcher and versions/<ver>/ layout (#57)', () => {
+  it('resolves the highest valid versioned Electron binary under LOCALAPPDATA default when root is a launcher', async () => {
+    vi.stubEnv('LOCALAPPDATA', root)
+    const installRoot = join(root, 'Programs', 'WorkBuddy')
+    const launcherPath = join(installRoot, 'WorkBuddy.exe')
+    await mkdir(installRoot, { recursive: true })
+    await writeFile(launcherPath, '#!/bin/sh\n', { mode: 0o755 })
+
+    await windowsCandidate('WorkBuddy.exe', { installRoot: join(installRoot, 'versions', '5.12.2') })
+    const latest = await windowsCandidate('WorkBuddy.exe', { installRoot: join(installRoot, 'versions', '5.12.10') })
+    await windowsCandidate('WorkBuddy.exe', { installRoot: join(installRoot, 'versions', '5.12.3') })
+
+    const keyProvider = new WorkBuddyAtRestKeyProvider({
+      product: electronProfileFor(CN_VARIANT),
+      discovery: 'windows-workbuddy',
+      platform: 'win32',
+      windowsTools: fakeWindowsTools('', { fail: true }),
+      spawnHelper: async () => PAYLOAD_TEXT,
+    })
+    await expect(keyProvider.protectorKeyFor([KEY_ID])).resolves.toEqual(KEY)
+    expect(keyProvider.helperPath()).toBe(latest)
+  })
+
+  it('resolves versions/<ver>/WorkBuddy.exe when registry DisplayIcon points to the root launcher', async () => {
+    vi.stubEnv('LOCALAPPDATA', '')
+    const installRoot = join(root, 'CustomWorkBuddy')
+    const launcherPath = join(installRoot, 'WorkBuddy.exe')
+    await mkdir(installRoot, { recursive: true })
+    await writeFile(launcherPath, '#!/bin/sh\n', { mode: 0o755 })
+    const versioned = await windowsCandidate('WorkBuddy.exe', { installRoot: join(installRoot, 'versions', '5.12.3') })
+
+    const keyProvider = new WorkBuddyAtRestKeyProvider({
+      product: electronProfileFor(CN_VARIANT),
+      discovery: 'windows-workbuddy',
+      platform: 'win32',
+      windowsTools: fakeWindowsTools(registryOutput([{ name: 'WorkBuddy 5.12.3', icon: launcherPath }])),
+      spawnHelper: async () => PAYLOAD_TEXT,
+    })
+    await expect(keyProvider.protectorKeyFor([KEY_ID])).resolves.toEqual(KEY)
+    expect(keyProvider.helperPath()).toBe(versioned)
+  })
+})
