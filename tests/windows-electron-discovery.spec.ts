@@ -863,4 +863,52 @@ describe('WorkBuddy 5.12.3+ launcher and versions/<ver>/ layout (#57)', () => {
     await expect(keyProvider.protectorKeyFor([KEY_ID])).resolves.toEqual(KEY)
     expect(keyProvider.helperPath()).toBe(versioned)
   })
+
+  it('reads .versioned-layout-complete.json executable (WorkBuddy-app.exe) in versions/5.12.3/ (#58)', async () => {
+    vi.stubEnv('LOCALAPPDATA', root)
+    const installRoot = join(root, 'Programs', 'WorkBuddy')
+    const launcherPath = join(installRoot, 'WorkBuddy.exe')
+    const versionDir = join(installRoot, 'versions', '5.12.3')
+    await mkdir(installRoot, { recursive: true })
+    await writeFile(launcherPath, '#!/bin/sh\n', { mode: 0o755 })
+    const appExe = await windowsCandidate('WorkBuddy-app.exe', { installRoot: versionDir, version: '37.10.3-43' })
+    await writeFile(
+      join(versionDir, '.versioned-layout-complete.json'),
+      JSON.stringify({ version: '5.12.3', executable: 'WorkBuddy-app.exe' }),
+    )
+
+    const keyProvider = new WorkBuddyAtRestKeyProvider({
+      product: electronProfileFor(CN_VARIANT),
+      discovery: 'windows-workbuddy',
+      platform: 'win32',
+      windowsTools: fakeWindowsTools('', { fail: true }),
+      spawnHelper: async () => PAYLOAD_TEXT,
+    })
+    await expect(keyProvider.protectorKeyFor([KEY_ID])).resolves.toEqual(KEY)
+    expect(keyProvider.helperPath()).toBe(appExe)
+  })
+
+  it('falls back to WorkBuddy-app.exe and ignores unsafe manifest executable paths (#58)', async () => {
+    vi.stubEnv('LOCALAPPDATA', '')
+    const installRoot = join(root, 'CustomWorkBuddy58')
+    const launcherPath = join(installRoot, 'WorkBuddy.exe')
+    const versionDir = join(installRoot, 'versions', '5.12.3')
+    await mkdir(installRoot, { recursive: true })
+    await writeFile(launcherPath, '#!/bin/sh\n', { mode: 0o755 })
+    const appExe = await windowsCandidate('WorkBuddy-app.exe', { installRoot: versionDir, version: '37.10.3-43' })
+    await writeFile(
+      join(versionDir, '.versioned-layout-complete.json'),
+      JSON.stringify({ version: '5.12.3', executable: '..\\evil.exe' }),
+    )
+
+    const keyProvider = new WorkBuddyAtRestKeyProvider({
+      product: electronProfileFor(CN_VARIANT),
+      discovery: 'windows-workbuddy',
+      platform: 'win32',
+      windowsTools: fakeWindowsTools(registryOutput([{ name: 'WorkBuddy 5.12.3', icon: launcherPath }])),
+      spawnHelper: async () => PAYLOAD_TEXT,
+    })
+    await expect(keyProvider.protectorKeyFor([KEY_ID])).resolves.toEqual(KEY)
+    expect(keyProvider.helperPath()).toBe(appExe)
+  })
 })
