@@ -1337,7 +1337,20 @@ export class WorkBuddyAtRestKeyProvider {
         return configured
       }
     }
-    if (this.defaultPath !== undefined && isExecutable(this.defaultPath)) return this.defaultPath
+    if (this.defaultPath !== undefined) {
+      if (this.platform === 'win32') {
+        const direct = inspectWindowsElectronCandidate(this.defaultPath, this.platform, this.product.windows.exeBasename)
+        if (direct !== undefined && direct !== 'unresolved') return direct.electronPath
+        if (direct === undefined) {
+          const versioned = resolveVersionedWindowsCandidate(this.defaultPath, this.platform, this.product.windows.exeBasename)
+          if (versioned !== undefined && versioned !== 'unresolved') {
+            this.discoveredPath = versioned.electronPath
+            return versioned.electronPath
+          }
+        }
+      }
+      if (isExecutable(this.defaultPath)) return this.defaultPath
+    }
     // A previously discovered path is re-checked rather than trusted: the app
     // may have been moved or removed since, and a stale path must not win.
     if (this.discoveredPath !== undefined) {
@@ -1499,7 +1512,7 @@ export class WorkBuddyAtRestKeyProvider {
       const seen = new Map<string, string>()
       const rejected: string[] = []
       for (const candidate of new Set(candidates)) {
-        const inspection = inspectWindowsElectronCandidate(candidate, this.platform, this.product.windows.exeBasename)
+        const inspection = resolveWindowsElectronCandidate(candidate, this.platform, this.product.windows.exeBasename)
         if (inspection === 'unresolved') {
           unresolved = true
           continue
@@ -1687,6 +1700,69 @@ function parseWindowsDisplayIcon(value: string): string | undefined {
 interface WindowsCandidateInspection {
   electronPath: string
   identity: string
+}
+
+/**
+ * Compare version directory names (e.g. `5.12.3` vs `5.12.2`) numerically by
+ * dot-separated segments so `5.12.10` sorts after `5.12.3`.
+ */
+function compareVersionNamesDesc(a: string, b: string): number {
+  const partsA = a.split('.').map(part => Number.parseInt(part, 10))
+  const partsB = b.split('.').map(part => Number.parseInt(part, 10))
+  const len = Math.max(partsA.length, partsB.length)
+  for (let i = 0; i < len; i++) {
+    const na = partsA[i] ?? 0
+    const nb = partsB[i] ?? 0
+    if (Number.isNaN(na) || Number.isNaN(nb)) return b.localeCompare(a)
+    if (na !== nb) return nb - na
+  }
+  return b.localeCompare(a)
+}
+
+/**
+ * Resolve a WorkBuddy 5.12.3+ launcher install where the root exe delegates to
+ * `versions/<ver>/<exe>` containing the real Electron binary, `version`, and
+ * `resources/app.asar`.
+ */
+function resolveVersionedWindowsCandidate(
+  launcherPath: string,
+  platform: NodeJS.Platform,
+  exeBasename: string,
+): WindowsCandidateInspection | 'unresolved' | undefined {
+  if (platform !== 'win32' || basename(launcherPath).toLowerCase() !== exeBasename) return undefined
+  const versionsDir = join(dirname(launcherPath), 'versions')
+  let entries: string[]
+  try {
+    entries = readdirSync(versionsDir)
+  } catch (error: unknown) {
+    return isENOENT(error) ? undefined : 'unresolved'
+  }
+
+  let sawUnresolved = false
+  for (const entry of [...entries].sort(compareVersionNamesDesc)) {
+    const versionedExe = join(versionsDir, entry, basename(launcherPath))
+    const inspection = inspectWindowsElectronCandidate(versionedExe, platform, exeBasename)
+    if (inspection === 'unresolved') {
+      sawUnresolved = true
+      continue
+    }
+    if (inspection !== undefined) return inspection
+  }
+  return sawUnresolved ? 'unresolved' : undefined
+}
+
+/**
+ * Validate a Windows candidate directly (classic single-root layout) or, when
+ * the root exe is a launcher (WorkBuddy 5.12.3+), under `versions/<ver>/`.
+ */
+function resolveWindowsElectronCandidate(
+  candidate: string,
+  platform: NodeJS.Platform,
+  exeBasename: string,
+): WindowsCandidateInspection | 'unresolved' | undefined {
+  const direct = inspectWindowsElectronCandidate(candidate, platform, exeBasename)
+  if (direct !== undefined) return direct
+  return resolveVersionedWindowsCandidate(candidate, platform, exeBasename)
 }
 
 /**
