@@ -12,12 +12,12 @@
  *
  * @module dsh-workbuddy-connect
  */
+import { Context } from "@deepseek-ai/cordis";
 import z from "@deepseek-ai/schemastery";
 import { ResolvedRetryPolicy, RetryPolicyConfig } from "@deepseek-ai/dsh-llm";
+import { SettingsNamespace } from "@deepseek-ai/dsh-settings";
 import "@earendil-works/pi-ai";
 import { PiAiAdapter, PiAiAdapterOptions } from "@deepseek-ai/dsh-llm-pi-ai";
-import { Context } from "@deepseek-ai/cordis";
-import { SettingsNamespace } from "@deepseek-ai/dsh-settings";
 import { AttachmentStore } from "@deepseek-ai/dsh-attachment";
 /** Mode tags and videoGeneration fields come from the official CodeBuddy Image/VideoService. */
 interface MediaModel {
