@@ -1,9 +1,18 @@
 import { Context } from '@deepseek-ai/cordis'
-import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
-import { SessionStore } from '@deepseek-ai/dsh-session'
+import { buildSessionHeader, checkSessionLog, SessionId, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { ArraySessionData, SessionDataService } from '@deepseek-ai/dsh-session-data'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
 import { afterEach, describe, expect, it } from 'vitest'
 import { WorkBuddyCreditLog } from '../src/credit-log.ts'
 import { watchWorkBuddyCreditSessions } from '../src/credit-session.ts'
+
+class TestSessionDataService extends SessionDataService {
+  protected async createData(header: ReturnType<typeof buildSessionHeader>) {
+    return new ArraySessionData(checkSessionLog(header.id, header, [], undefined, 'snapshot'), this)
+  }
+  async open(): Promise<never> { throw new Error('not implemented in test') }
+  getStatesFromCache(): never { throw new Error('not implemented in test') }
+}
 
 let ctx: Context | undefined
 afterEach(async () => { await ctx?.fiber.dispose(); ctx = undefined })
@@ -28,12 +37,17 @@ function assistantEvent(responseId: string, messageId: string): SessionEvent<'as
 }
 
 describe('WorkBuddy credit host session lifecycle', () => {
-  it('joins every completed message from a real rc.3 batched Session append', async () => {
+  it('joins every completed message from a real batched Session append', async () => {
     ctx = new Context()
     await ctx.plugin(SessionStore)
+    const dataService = new TestSessionDataService(ctx)
     const log = new WorkBuddyCreditLog()
     await ctx.plugin(pluginCtx => watchWorkBuddyCreditSessions(pluginCtx, [{ provider: 'workbuddy', log }]))
-    const current = ctx.sessions.create()
+    const data = await dataService.create(buildSessionHeader(SessionId('session-batch')))
+    const current = ctx.sessions.prepare(data, { mode: 'create' })
+    await data.flush()
+    ctx.sessions.enter(current)
+    ctx.sessions.announce(current)
     log.observe('batch-a', 0, 'account:')
     log.observe('batch-b', 3, 'account:')
     const first = assistantEvent('batch-a', 'message-a')

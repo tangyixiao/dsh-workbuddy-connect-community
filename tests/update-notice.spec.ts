@@ -39,7 +39,14 @@ function render(snapshot: WorkBuddyUpdateSnapshot): ReactTestRendererJSON | null
     refresh: async () => {},
     dismiss: () => {},
   }
-  const json = TestRenderer.create(createElement(WorkBuddyUpdateOverlay, { t, updater: updater as unknown as WorkBuddyUpdateStore })).toJSON()
+  let renderer!: TestRenderer.ReactTestRenderer
+  act(() => {
+    renderer = TestRenderer.create(createElement(WorkBuddyUpdateOverlay, { t, updater: updater as unknown as WorkBuddyUpdateStore }))
+  })
+  const json = renderer.toJSON()
+  act(() => {
+    renderer.unmount()
+  })
   return Array.isArray(json) ? (json[0] ?? null) : json
 }
 
@@ -89,18 +96,31 @@ describe('the floating update seat', () => {
       refresh,
       dismiss,
     }
-    const renderer = TestRenderer.create(createElement(WorkBuddyUpdateOverlay, { t, updater: updater as unknown as WorkBuddyUpdateStore }))
-    const root = renderer.root
-    // Click "re-check after upgrading".
-    const recheck = root.findAll(node => Array.isArray(node.children) && node.children.includes(en.recheckAfterUpgrade))[0]
-    if (recheck === undefined) throw new Error('recheck button not found')
-    await recheck.props.onClick()
-    expect(refresh).toHaveBeenCalledWith(true)
-    // The panel stays for the pending recheck, and the dismiss button must
-    // still name the previous version pair.
-    const dismissButton = root.findByProps({ 'aria-label': en.dismissUpdate })
-    dismissButton.props.onClick()
-    expect(dismiss).toHaveBeenCalledWith('0.6.1:0.6.4')
+    let renderer!: TestRenderer.ReactTestRenderer
+    act(() => {
+      renderer = TestRenderer.create(createElement(WorkBuddyUpdateOverlay, { t, updater: updater as unknown as WorkBuddyUpdateStore }))
+    })
+    try {
+      const root = renderer.root
+      // Click "re-check after upgrading".
+      const recheck = root.findAll(node => Array.isArray(node.children) && node.children.includes(en.recheckAfterUpgrade))[0]
+      if (recheck === undefined) throw new Error('recheck button not found')
+      await act(async () => {
+        await recheck.props.onClick()
+      })
+      expect(refresh).toHaveBeenCalledWith(true)
+      // The panel stays for the pending recheck, and the dismiss button must
+      // still name the previous version pair.
+      const dismissButton = root.findByProps({ 'aria-label': en.dismissUpdate })
+      act(() => {
+        dismissButton.props.onClick()
+      })
+      expect(dismiss).toHaveBeenCalledWith('0.6.1:0.6.4')
+    } finally {
+      act(() => {
+        renderer.unmount()
+      })
+    }
   })
 
   it('shows one collapsed row per in-range release, not the notes', () => {

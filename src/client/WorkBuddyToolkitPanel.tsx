@@ -119,7 +119,7 @@ function CliForm({ settings, disabled, save, t }: { settings: ToolkitSettings; d
 export function WorkBuddyToolkitPanel({ provider, t }: WorkBuddyToolkitPanelProps) {
   const [expanded, setExpanded] = useState(false)
   const [state, setState] = useState<ToolkitWebState>()
-  const stateRef = useRef<ToolkitWebState>()
+  const stateRef = useRef<ToolkitWebState | undefined>(undefined)
   const [pending, setPending] = useState(false)
   const [notice, setNotice] = useState<ToolkitLocaleKey>()
   const [failure, setFailure] = useState(false)
@@ -127,7 +127,7 @@ export function WorkBuddyToolkitPanel({ provider, t }: WorkBuddyToolkitPanelProp
   const writable = useRef(false)
   const providerRef = useRef(provider)
   providerRef.current = provider
-  const requestFlight = useRef<AbortController>()
+  const requestFlight = useRef<AbortController | undefined>(undefined)
   const bodyId = useId()
 
   const request = useCallback(async (action?: ToolkitAction): Promise<void> => {

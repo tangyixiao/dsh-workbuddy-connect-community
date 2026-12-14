@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -45,14 +45,18 @@ function runElectron(args, cwd = home) {
   return result.stdout.trim()
 }
 
-async function checkHost(enabled) {
-  const child = spawn(resolve(executable), [
-    '--expose-internals', join(packageDir, 'dsh-desktop-host', 'lib', 'index.js'), runtime, profile,
-    primary, 'runtime', pnpm, nodeBin,
-  ], { env, cwd: profile, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] })
+async function checkHost(enabled, usesDesktopAuth) {
+  const hostArgs = usesDesktopAuth
+    ? ['--expose-internals', join(packageDir, 'dsh-desktop-host', 'lib', 'index.js'), runtime, profile, primary, pnpm, nodeBin]
+    : ['--expose-internals', join(packageDir, 'dsh-desktop-host', 'lib', 'index.js'), runtime, profile, primary, 'runtime', pnpm, nodeBin]
+  const desktopSecret = usesDesktopAuth ? randomBytes(32).toString('base64url') : undefined
+  const child = spawn(resolve(executable), hostArgs, { env, cwd: profile, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] })
   const closed = new Promise(resolve => child.once('close', resolve))
   const startup = new Promise((resolve, reject) => {
     child.on('message', event => {
+      if (event.type === 'starting' && desktopSecret && child.connected) {
+        child.send({ type: 'desktop-auth', secret: desktopSecret })
+      }
       if (event.type === 'ready') resolve(event.url)
       if (event.type === 'fatal') reject(new Error('Packaged Desktop Host reported a startup failure'))
     })
@@ -64,9 +68,14 @@ async function checkHost(enabled) {
     assert(ready, 'Packaged Desktop Host did not become ready')
     const url = new URL(ready)
     assert(url.protocol === 'http:' && url.hostname === '127.0.0.1', 'Expected a loopback Desktop Host URL')
-    const auth = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(15_000) })
-    const cookie = auth.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
-    await auth.body?.cancel()
+    let cookie
+    if (desktopSecret && !url.searchParams.has('token')) {
+      cookie = `dsh-desktop-session=${desktopSecret}`
+    } else {
+      const auth = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(15_000) })
+      cookie = auth.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
+      await auth.body?.cancel()
+    }
     assert(cookie, 'Desktop Host owner session unavailable')
     for (const endpoint of endpoints) {
       const response = await fetch(new URL(endpoint, url), { headers: { cookie, origin: url.origin }, signal: AbortSignal.timeout(15_000) })
@@ -100,11 +109,14 @@ try {
       ? exports : await import(pathToFileURL(officialBundles));
     initProfile(profile, PROFILE_TEMPLATES.web.bundles);
     const runtime = JSON.parse(readFileSync(descriptor, 'utf8'));
-    console.log(JSON.stringify({ hostVersion: runtime.release.version, electron: process.versions.electron }));
-  `, appBoot, join(packageDir, 'dsh-official-bundles', 'lib', 'index.js'), profile, join(runtime, 'desktop-runtime.json')]))
+    const hostEntry = readFileSync(process.argv[5], 'utf8');
+    console.log(JSON.stringify({ hostVersion: runtime.release.version, electron: process.versions.electron, usesDesktopAuth: hostEntry.includes('desktop-auth') }));
+  `, appBoot, join(packageDir, 'dsh-official-bundles', 'lib', 'index.js'), profile, join(runtime, 'desktop-runtime.json'), join(packageDir, 'dsh-desktop-host', 'lib', 'index.js')]))
   assert(desktop.electron, 'Expected the packaged Electron runtime')
   if (expectedVersion) assert.equal(desktop.hostVersion, expectedVersion, 'Packaged host version')
-  Object.assign(report, desktop)
+  const usesDesktopAuth = desktop.usesDesktopAuth === true
+  report.hostVersion = desktop.hostVersion
+  report.electron = desktop.electron
   report.archiveSha256 = createHash('sha256').update(await readFile(archive)).digest('hex')
   await writeFile(join(profile, 'pnpm-workspace.yaml'), 'packages:\n  - .\nnodeLinker: hoisted\nautoInstallPeers: false\n')
   runElectron([pnpm, 'add', resolve(archive), '--ignore-scripts', '--save-exact'], profile)
@@ -116,10 +128,10 @@ try {
     await writeFile(profileManifestPath, JSON.stringify(profileManifest, null, 2) + '\n')
   }
   await select(true)
-  await checkHost(true)
+  await checkHost(true, usesDesktopAuth)
   report.checks.packagedDesktopHost = 'passed'
   await select(false)
-  await checkHost(false)
+  await checkHost(false, usesDesktopAuth)
   report.checks.disableAndRestart = 'passed'
 } catch (error) {
   report.error = error.message
