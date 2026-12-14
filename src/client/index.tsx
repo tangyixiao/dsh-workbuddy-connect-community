@@ -14,12 +14,11 @@
  */
 
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
-// Type-only: the two slot declarations this bundle registers into. The 0.1.5
-// settings tab declares `settings.plugin.item`; the 0.1.6+ Plugins page
-// declares `plugins.bundle.config`. Cross-plugin collaboration goes through
-// cordis services, so value imports would fail the client bundle-purity gate;
-// at runtime each host declares only the slot it ships.
-import type {} from '@deepseek-ai/dsh-client-ui-settings-plugins/client'
+// Type-only: the slot declarations this bundle registers into. The legacy
+// settings tab declared `settings.plugin.item` (mirrored below); the 0.1.6+
+// Plugins page declares `plugins.bundle.config`. Cross-plugin collaboration
+// goes through cordis services, so value imports would fail the client
+// bundle-purity gate; at runtime each host declares only the slot it ships.
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'

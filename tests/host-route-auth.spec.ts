@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http'
 import { Context } from '@deepseek-ai/cordis'
 import * as Connection from '@deepseek-ai/dsh-client-connection'
@@ -40,7 +41,31 @@ async function mount(withConnection = true) {
       return record
     },
   } as unknown as CredentialProvider)
-  if (withConnection) await ctx.plugin(Connection)
+  if (withConnection) {
+    await ctx.plugin(Connection)
+    const secret = randomBytes(32)
+    const ownerPeer = ctx.connection.createPeer({ principal: { kind: 'owner' } })
+    const ttlMs = 30 * 24 * 60 * 60 * 1000
+    ctx.connection.authentication.register({
+      authenticate(request) {
+        const rawCookie = request.headers instanceof Headers ? request.headers.get('cookie') ?? '' : String(request.headers.cookie ?? '')
+        const match = /(?:^|;\s*)dsh-test-auth=([^;]+)/.exec(rawCookie)
+        if (!match) return undefined
+        const [issued, sig] = match[1]!.split('.')
+        if (!issued || !sig) return undefined
+        const expected = createHmac('sha256', secret).update(issued).digest('hex')
+        if (sig !== expected) return undefined
+        const ts = Number(issued)
+        if (!Number.isFinite(ts) || Date.now() - ts > ttlMs) return undefined
+        return ownerPeer
+      },
+    })
+    ;(ctx as unknown as { __issueTestCookie?: () => string }).__issueTestCookie = () => {
+      const issued = String(Date.now())
+      const sig = createHmac('sha256', secret).update(issued).digest('hex')
+      return `dsh-test-auth=${issued}.${sig}`
+    }
+  }
   const reads = vi.fn(async () => ({ state: 'signed-in' as const }))
   const probe = vi.fn(async () => ({ state: 'ok' }))
   const clear = vi.fn()
@@ -83,11 +108,7 @@ async function mount(withConnection = true) {
   const address = server.address() as { port: number }
   const origin = `http://127.0.0.1:${address.port}`
   const login = async () => {
-    const request = { method: 'GET', url: ctx!.connection.authenticatedUrl(origin), headers: { host: `127.0.0.1:${address.port}` } }
-    let cookie = ''
-    expect(ctx!.connection.authorizeIndex(request, {
-      writeHead: (_status, headers) => { cookie = (headers?.['set-cookie'] ?? headers?.['Set-Cookie'])?.split(';')[0] ?? '' }, end: () => {},
-    })).toBe(false)
+    const cookie = (ctx as unknown as { __issueTestCookie?: () => string }).__issueTestCookie?.() ?? ''
     expect(cookie).not.toBe('')
     return cookie
   }
@@ -188,10 +209,11 @@ describe('host authentication on registered WorkBuddy routes (index #241)', () =
 describe('Host policy contract on every registered WorkBuddy HTTP route', () => {
   it('rejects malformed, missing, throwing and asynchronous Host policies before owner admission, body access or work', async () => {
     const app = await mount()
-    const policy = vi.spyOn(ctx!.connection, 'requestRejection')
+    const conn = ctx!.connection as unknown as { isTrustedRequest: (req: IncomingMessage) => unknown }
+    const policy = vi.spyOn(conn, 'isTrustedRequest')
     const owner = vi.spyOn(ctx!.connection, 'admit')
     const bodyRead = vi.fn(() => { throw new Error('must not read body') })
-    for (const make of [() => null, () => false, () => 0, () => ({}), () => 200, () => Promise.resolve(undefined), () => Promise.reject(new Error('broken async policy')), () => ({ then: (_ok: unknown, reject: (e: Error) => void) => reject(new Error('broken thenable')) })]) {
+    for (const make of [() => null, () => false, () => 0, () => ({}), () => 200, () => Promise.resolve(true), () => Promise.reject(new Error('broken async policy')), () => ({ then: (_ok: unknown, reject: (e: Error) => void) => reject(new Error('broken thenable')) })]) {
       policy.mockImplementation(() => make() as never)
       owner.mockClear()
       for (const route of [...app.routes.values()].filter(route => route.path.startsWith('/plugins/dsh-workbuddy-connect'))) {
@@ -211,9 +233,24 @@ describe('Host policy contract on every registered WorkBuddy HTTP route', () => 
     await new Promise(resolve => setImmediate(resolve))
   })
 
+  it('rejects legacy malformed/async requestRejection policies before owner admission', async () => {
+    const owner = vi.fn(() => ({ peer: { principal: { kind: 'owner' } } }))
+    const work = vi.fn(async () => {})
+    for (const make of [() => 403, () => null, () => false, () => Promise.resolve(undefined), () => Promise.reject(new Error('broken async policy'))]) {
+      let status = 0
+      const handler = withWorkBuddyHostAuth({ get: () => ({ requestRejection: make, admit: owner }) } as unknown as Context, work)
+      await handler({ headers: { host: '127.0.0.1:1234' } } as IncomingMessage, { setHeader: vi.fn(), writeHead: (value: number) => { status = value }, end: vi.fn() } as unknown as ServerResponse)
+      expect(status).toBe(403)
+    }
+    expect(owner).not.toHaveBeenCalled()
+    expect(work).not.toHaveBeenCalled()
+    await new Promise(resolve => setImmediate(resolve))
+  })
+
   it('fails closed for invalid owner admissions after synchronous Host approval', async () => {
     const app = await mount()
-    vi.spyOn(ctx!.connection, 'requestRejection').mockReturnValue(undefined)
+    const conn = ctx!.connection as unknown as { isTrustedRequest: (req: IncomingMessage) => unknown }
+    vi.spyOn(conn, 'isTrustedRequest').mockReturnValue(true)
     const owner = vi.spyOn(ctx!.connection, 'admit')
     for (const make of [() => undefined, () => null, () => ({}), () => ({ rejection: undefined }), () => ({ rejection: 200 }), () => ({ peer: {} }), () => Promise.reject(new Error('broken owner policy'))]) {
       owner.mockImplementation(() => make() as never)

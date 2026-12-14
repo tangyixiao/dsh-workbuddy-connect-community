@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from 'node:crypto'
 import { createServer, request, type Server } from 'node:http'
 import { Context } from '@deepseek-ai/cordis'
 import * as Connection from '@deepseek-ai/dsh-client-connection'
@@ -25,7 +26,26 @@ async function mount(withConnection = true) {
   ctx.provide('webServer', { register: (route: WebRoute) => { routes.set(route.path, route); return () => routes.delete(route.path) } } as unknown as WebServer)
   let stored: CredentialRecord | undefined
   ctx.provide('credentials', { modifyRecord: async (_key: unknown, mutate: (value: CredentialRecord | undefined) => Promise<CredentialRecord | undefined>) => { stored = await mutate(stored) ?? stored; return stored } } as unknown as CredentialProvider)
-  if (withConnection) await ctx.plugin(Connection)
+  let issueCookie = () => ''
+  if (withConnection) {
+    await ctx.plugin(Connection)
+    const secret = randomBytes(32)
+    const ownerPeer = ctx.connection.createPeer({ principal: { kind: 'owner' } })
+    ctx.connection.authentication.register({
+      authenticate(req) {
+        const rawCookie = req.headers instanceof Headers ? req.headers.get('cookie') ?? '' : String(req.headers.cookie ?? '')
+        const match = /(?:^|;\s*)dsh-test-auth=([^;]+)/.exec(rawCookie)
+        if (!match) return undefined
+        const [issued, sig] = match[1]!.split('.')
+        if (!issued || !sig) return undefined
+        return sig === createHmac('sha256', secret).update(issued).digest('hex') ? ownerPeer : undefined
+      },
+    })
+    issueCookie = () => {
+      const issued = String(Date.now())
+      return `dsh-test-auth=${issued}.${createHmac('sha256', secret).update(issued).digest('hex')}`
+    }
+  }
   let reads = 0; let writes = 0; let failAction = false; let failState = false
   const key = 'fixture-owner-toolkit-key'
   for (const variant of WORKBUDDY_VARIANTS) registerToolkitRoute(ctx, {
@@ -42,11 +62,7 @@ async function mount(withConnection = true) {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const port = (server.address() as { port: number }).port
   const origin = `http://127.0.0.1:${port}`
-  const login = () => {
-    let cookie = ''
-    ctx.connection.authorizeIndex({ method: 'GET', url: ctx.connection.authenticatedUrl(origin), headers: { host: `127.0.0.1:${port}` } }, { writeHead: (_status, headers) => { cookie = (headers?.['set-cookie'] ?? headers?.['Set-Cookie'])?.split(';')[0] ?? '' }, end: () => {} })
-    return cookie
-  }
+  const login = () => issueCookie()
   const send = (path: string, options: { method?: string; headers?: Record<string, string>; body?: string } = {}) => new Promise<{ status: number; body: string; cache: string | string[] | undefined }>((resolve, reject) => {
     const outgoing = request({ hostname: '127.0.0.1', port, path, method: options.method ?? 'GET', headers: { host: `127.0.0.1:${port}`, ...(options.method === 'POST' ? { 'content-type': 'application/json' } : {}), ...options.headers } }, res => {
       const chunks: Buffer[] = []

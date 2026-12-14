@@ -1,6 +1,42 @@
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
-import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots'
+import type { SlotCore as SlotCoreType } from '@deepseek-ai/dsh-client-ui-slots'
 import { CARD_VARIANTS } from '../src/client/WorkBuddyPluginCard.tsx'
+
+/**
+ * Load the real `SlotCore` from `@deepseek-ai/dsh-client-ui-slots/client`.
+ *
+ * Since DSH 0.3.0, client-only packages expose an empty host entry and ship
+ * their browser bundle wrapped in `window.__ModuleLoader__.load(...)`. Running
+ * the shipped bundle inside a minimal module-loader sandbox exercises the real
+ * registry implementation without a browser DOM.
+ */
+function loadRealSlotCore(): new () => SlotCoreType {
+  const require = createRequire(import.meta.url)
+  const bundlePath = require.resolve('@deepseek-ai/dsh-client-ui-slots/client')
+  let loaded: { SlotCore?: new () => SlotCoreType } | undefined
+  runInNewContext(readFileSync(bundlePath, 'utf8'), {
+    queueMicrotask,
+    window: {
+      __ModuleLoader__: {
+        load(definition: { factory: (req: (id: string) => unknown) => { SlotCore?: new () => SlotCoreType } }) {
+          loaded = definition.factory((id: string) => {
+            throw new Error(`Unexpected module require while loading SlotCore: ${id}`)
+          })
+        },
+      },
+    },
+  }, { filename: bundlePath })
+  if (typeof loaded?.SlotCore !== 'function') {
+    throw new Error('Failed to load SlotCore from @deepseek-ai/dsh-client-ui-slots/client')
+  }
+  return loaded.SlotCore
+}
+
+const SlotCore = loadRealSlotCore()
+type SlotCore = SlotCoreType
 
 /**
  * The two settings-surface seams ONE client bundle registers into.
