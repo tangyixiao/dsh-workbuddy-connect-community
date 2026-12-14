@@ -260,6 +260,31 @@ describe('Host policy contract on every registered WorkBuddy HTTP route', () => 
     await new Promise(resolve => setImmediate(resolve))
   })
 
+  it('authenticates inside a Cordis ctx.inject([webServer, connection]) child scope without injecting connection.authentication', async () => {
+    const app = await mount()
+    let scopedHandler: ((req: IncomingMessage, res: ServerResponse) => Promise<void>) | undefined
+    ctx!.inject(['webServer', 'connection'], scoped => {
+      scopedHandler = withWorkBuddyHostAuth(scoped, async (_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ ok: true }))
+      })
+    })
+    await new Promise(resolve => setImmediate(resolve))
+    expect(scopedHandler).toBeDefined()
+    const cookie = await app.login()
+    const runReq = async (headers: Record<string, string>) => {
+      let status = 0
+      await scopedHandler!(
+        { headers: { host: new URL(app.origin).host, ...headers } } as IncomingMessage,
+        { setHeader: vi.fn(), writeHead: (code: number) => { status = code }, end: vi.fn() } as unknown as ServerResponse,
+      )
+      return status
+    }
+    expect(await runReq({})).toBe(401)
+    expect(await runReq({ cookie, origin: 'https://evil.example' })).toBe(403)
+    expect(await runReq({ cookie, origin: app.origin })).toBe(200)
+  })
+
   it('authenticates the registered update route before any registry fetch', async () => {
     const app = await mount()
     const path = [...app.routes.keys()].find(path => path.endsWith('/update'))!
