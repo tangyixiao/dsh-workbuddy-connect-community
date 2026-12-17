@@ -10,7 +10,7 @@ describe('DSH host compatibility', () => {
   it.each([
     '0.2.1-rc.1', '0.2.1-rc.2', '0.2.1-rc.3', '0.2.1-rc.4', '0.2.1-rc.5',
     '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5',
-    '0.3.0-rc.2',
+    '0.3.0-rc.2', '0.3.0-rc.3',
   ])('accepts %s in the engine and every host peer', (version) => {
     expect(semver.satisfies(version, manifest.engines.dsh)).toBe(true)
     expect(hostRanges.length).toBeGreaterThan(0)
