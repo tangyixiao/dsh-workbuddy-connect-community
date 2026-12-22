@@ -1117,22 +1117,17 @@ export declare const WORKBUDDY_AUTH_FILE_ENV = "WORKBUDDY_AUTH_FILE";
 export declare function workbuddyOwnAuthPath(): string;
 /**
  * Platform-default candidates for the WorkBuddy desktop app's auth file, in
- * probe order. Windows probes both AppData roots: current builds write under
- * `%LOCALAPPDATA%` (Local), older ones under `%APPDATA%` (Roaming). Linux
+ * probe order. Each platform probes its WorkBuddy 5.13+ shared location first
+ * (it is authoritative once the app has migrated there) and then the legacy
+ * locations this module has always probed: Windows builds used
+ * `%LOCALAPPDATA%` (Local) and older ones `%APPDATA%` (Roaming); Linux
  * probes both XDG bases — most distributions write under the config home,
  * but UOS/deepin builds write under the data home (issue #43), and probing
- * only one silently reads a signed-in app as signed out. WSL probes those
- * same Windows locations through its mounted Windows profile before the
- * native Linux locations.
+ * only one silently reads a signed-in app as signed out. WSL probes the
+ * mounted Windows profile before the native Linux locations.
  */
 export declare function defaultDesktopAuthCandidates(): string[];
-/**
- * The platform-default candidates for one variant, in probe order.
- *
- * Both apps write into the *same* shared `CodeBuddyExtension` auth directory
- * and differ only in the file's basename, so the per-platform ordering above
- * is reused verbatim and just the filename is swapped.
- */
+/** The platform-default candidates for one variant, in probe order. */
 export declare function desktopAuthCandidatesFor(variant: WorkBuddyVariant): string[];
 /** First platform-default candidate; see {@link defaultDesktopAuthCandidates}. */
 export declare function defaultDesktopAuthPath(variant?: WorkBuddyVariant): string | undefined;

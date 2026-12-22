@@ -219,12 +219,13 @@ describe('Windows default desktop path probing', () => {
   }
 
   /** Fake a win32 home; probes are mocked in, dirs under a temp root. */
-  async function fakeWindowsHome(): Promise<{ home: string, local: string, roaming: string }> {
+  async function fakeWindowsHome(): Promise<{ home: string, shared: string, local: string, roaming: string }> {
     const home = await mkdtemp(join(tmpdir(), 'wb-win-'))
     CLEANUP.push(() => rm(home, { recursive: true, force: true }))
+    const shared = join(home, '.workbuddy', 'auth', 'workbuddy-desktop.info')
     const local = join(home, 'AppData', 'Local', 'CodeBuddyExtension', 'Data', 'Public', 'auth', 'workbuddy-desktop.info')
     const roaming = join(home, 'AppData', 'Roaming', 'CodeBuddyExtension', 'Data', 'Public', 'auth', 'workbuddy-desktop.info')
-    return { home, local, roaming }
+    return { home, shared, local, roaming }
   }
 
   /** Run the case body as win32 with the given home; restore on exit. */
@@ -244,11 +245,82 @@ describe('Windows default desktop path probing', () => {
     }
   }
 
-  it('lists Local before Roaming on win32', async () => {
-    const { home, local, roaming } = await fakeWindowsHome()
+  it('lists the shared 5.13+ path before Local and Roaming on win32', async () => {
+    const { home, shared, local, roaming } = await fakeWindowsHome()
     await asWindows(home, async () => {
       const candidates = defaultDesktopAuthCandidates()
-      expect(candidates).toEqual([local, roaming])
+      expect(candidates).toEqual([shared, local, roaming])
+    })
+  })
+
+  it('reads the shared 5.13+ auth file when only it exists', async () => {
+    const { home, shared } = await fakeWindowsHome()
+    await mkdir(join(shared, '..'), { recursive: true })
+    await writeFile(shared, windowsDoc('at-shared'))
+    await asWindows(home, async () => {
+      const store = new WorkBuddyCredentialStore({
+        ownPath: join(home, 'own.json'),
+        refresh: async credential => ({ accessToken: credential.accessToken }),
+      })
+      await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'at-shared', source: 'desktop' })
+      expect(store.desktopAuthPath()).toBe(shared)
+      await expect(store.resolvedDesktopAuthPath()).resolves.toBe(shared)
+      await expect(store.desktopFilePresent()).resolves.toBe(true)
+    })
+  })
+
+  it('prefers the shared migrated file over the stale legacy copy', async () => {
+    const { home, shared, local } = await fakeWindowsHome()
+    await mkdir(join(shared, '..'), { recursive: true })
+    await writeFile(shared, windowsDoc('at-shared'))
+    await mkdir(join(local, '..'), { recursive: true })
+    await writeFile(local, windowsDoc('at-stale-legacy'))
+    await asWindows(home, async () => {
+      const store = new WorkBuddyCredentialStore({
+        ownPath: join(home, 'own.json'),
+        refresh: async credential => ({ accessToken: credential.accessToken }),
+      })
+      await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'at-shared', source: 'desktop' })
+      expect(store.desktopAuthPath()).toBe(shared)
+    })
+  })
+
+  // WorkBuddy 5.13 copies the legacy file into ~/.workbuddy/auth once and leaves
+  // the old copy on disk. From then on the shared slot is the app's authority,
+  // even when it has no auth file: the marker is enough to stop a stale legacy
+  // token from being read back after a sign-out.
+  it('ignores the legacy file once the shared slot recorded a migration', async () => {
+    const { home, shared, local } = await fakeWindowsHome()
+    await mkdir(join(shared, '..'), { recursive: true })
+    await writeFile(`${shared}.migrated`, '{"version":1,"result":"copied"}')
+    await mkdir(join(local, '..'), { recursive: true })
+    await writeFile(local, windowsDoc('at-stale-legacy'))
+    await asWindows(home, async () => {
+      const store = new WorkBuddyCredentialStore({
+        ownPath: join(home, 'own.json'),
+        refresh: async credential => ({ accessToken: credential.accessToken }),
+      })
+      await expect(store.current()).resolves.toBeUndefined()
+      expect(store.desktopAuthPath()).toBe(shared)
+      await expect(store.status()).resolves.toMatchObject({ state: 'signed-out' })
+      await expect(store.desktopFilePresent()).resolves.toBe(false)
+    })
+  })
+
+  it('treats a shared .logged-out marker as signed out while the legacy copy remains', async () => {
+    const { home, shared, local } = await fakeWindowsHome()
+    await mkdir(join(shared, '..'), { recursive: true })
+    await writeFile(`${shared}.logged-out`, '2026-12-22T01:15:21.794Z')
+    await mkdir(join(local, '..'), { recursive: true })
+    await writeFile(local, windowsDoc('at-stale-legacy'))
+    await asWindows(home, async () => {
+      const store = new WorkBuddyCredentialStore({
+        ownPath: join(home, 'own.json'),
+        refresh: async credential => ({ accessToken: credential.accessToken }),
+      })
+      await expect(store.current()).resolves.toBeUndefined()
+      expect(store.desktopAuthPath()).toBe(shared)
+      await expect(store.status()).resolves.toMatchObject({ state: 'signed-out' })
     })
   })
 
@@ -330,6 +402,7 @@ describe('Windows default desktop path probing', () => {
 
 describe('WSL default desktop path probing', () => {
   const AUTH_TAIL = join('CodeBuddyExtension', 'Data', 'Public', 'auth', 'workbuddy-desktop.info')
+  const SHARED_AUTH_TAIL = join('.workbuddy', 'auth', 'workbuddy-desktop.info')
 
   async function asWsl<T>(options: {
     home: string
@@ -397,8 +470,10 @@ async function asLinux<T>(options: {
   it('probes the matching mounted Windows profile before the Linux paths', async () => {
     await asWsl({ home: '/home/alice' }, async () => {
       expect(defaultDesktopAuthCandidates()).toEqual([
+        join('/mnt/c/Users/alice', SHARED_AUTH_TAIL),
         join('/mnt/c/Users/alice/AppData/Local', AUTH_TAIL),
         join('/mnt/c/Users/alice/AppData/Roaming', AUTH_TAIL),
+        join('/home/alice', SHARED_AUTH_TAIL),
         join('/home/alice/.config', AUTH_TAIL),
         join('/home/alice/.local/share', AUTH_TAIL),
       ])
@@ -408,6 +483,7 @@ async function asLinux<T>(options: {
   it('probes both XDG bases on native Linux, config home before data home', async () => {
     await asLinux({ home: '/home/alice' }, async () => {
       expect(defaultDesktopAuthCandidates()).toEqual([
+        join('/home/alice', SHARED_AUTH_TAIL),
         join('/home/alice/.config', AUTH_TAIL),
         join('/home/alice/.local/share', AUTH_TAIL),
       ])
@@ -420,6 +496,7 @@ async function asLinux<T>(options: {
       env: { XDG_CONFIG_HOME: '/custom/config', XDG_DATA_HOME: '/custom/data' },
     }, async () => {
       expect(defaultDesktopAuthCandidates()).toEqual([
+        join('/home/alice', SHARED_AUTH_TAIL),
         join('/custom/config', AUTH_TAIL),
         join('/custom/data', AUTH_TAIL),
       ])
@@ -431,6 +508,7 @@ async function asLinux<T>(options: {
       env: { XDG_CONFIG_HOME: 'relative/config', XDG_DATA_HOME: '  ' },
     }, async () => {
       expect(defaultDesktopAuthCandidates()).toEqual([
+        join('/home/alice', SHARED_AUTH_TAIL),
         join('/home/alice/.config', AUTH_TAIL),
         join('/home/alice/.local/share', AUTH_TAIL),
       ])
@@ -441,6 +519,7 @@ async function asLinux<T>(options: {
     await asLinux({ home: '/home/alice' }, async () => {
       const aiTail = join('CodeBuddyExtension', 'Data', 'Public', 'auth', 'workbuddy-desktop-ai.info')
       expect(desktopAuthCandidatesFor(AI_VARIANT)).toEqual([
+        join('/home/alice', join('.workbuddy', 'auth', 'workbuddy-desktop-ai.info')),
         join('/home/alice/.config', aiTail),
         join('/home/alice/.local/share', aiTail),
       ])
@@ -549,7 +628,8 @@ async function asLinux<T>(options: {
         APPDATA: String.raw`D:\Users\alice\AppData\Roaming`,
       },
     }, async () => {
-      expect(defaultDesktopAuthCandidates().slice(0, 2)).toEqual([
+      expect(defaultDesktopAuthCandidates().slice(0, 3)).toEqual([
+        join('/mnt/c/Users/alice', SHARED_AUTH_TAIL),
         join('/mnt/d/Users/alice/AppData/Local', AUTH_TAIL),
         join('/mnt/d/Users/alice/AppData/Roaming', AUTH_TAIL),
       ])
