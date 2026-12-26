@@ -31,6 +31,14 @@ export interface WorkBuddyVariant {
   /** Env var overriding the desktop auth-file location. */
   env: string
   /**
+   * WorkBuddy 5.13+ per-product shared config directory under `$HOME`
+   * (e.g. `.workbuddy` or `.workbuddy-ai`).
+   *
+   * Optional for source compatibility with externally assembled descriptors;
+   * resolution falls back via {@link sharedConfigDirFor}.
+   */
+  sharedConfigDir?: string
+  /**
    * How this product's Electron helper is identified and located.
    *
    * Optional for source compatibility: `WorkBuddyVariant` is a public type and
@@ -110,6 +118,7 @@ export const WORKBUDDY_VARIANTS: readonly WorkBuddyVariant[] = [
     appName: 'WorkBuddy',
     region: 'cn',
     env: 'WORKBUDDY_AUTH_FILE',
+    sharedConfigDir: '.workbuddy',
     electron: {
       productName: 'WorkBuddy',
       envVar: 'WORKBUDDY_ELECTRON_BIN',
@@ -137,6 +146,7 @@ export const WORKBUDDY_VARIANTS: readonly WorkBuddyVariant[] = [
     appName: 'WorkBuddy AI',
     region: 'global',
     env: 'WORKBUDDY_AI_AUTH_FILE',
+    sharedConfigDir: '.workbuddy-ai',
     electron: {
       productName: 'WorkBuddy AI',
       envVar: 'WORKBUDDY_AI_ELECTRON_BIN',
@@ -186,4 +196,15 @@ export function electronProfileFor(variant: Pick<WorkBuddyVariant, 'id' | 'elect
   // Both shipped variants always carry their profile; the optional marker
   // exists only for externally assembled descriptors, hence the assertion.
   return variant?.electron ?? (variant?.id === AI_VARIANT.id ? AI_VARIANT : CN_VARIANT).electron!
+}
+
+/**
+ * The WorkBuddy 5.13+ shared config directory name under `$HOME` for a variant.
+ *
+ * Callers inside the plugin pass their known-complete variants; externally
+ * assembled descriptors fall back by variant id (`.workbuddy-ai` for
+ * `workbuddy-ai`, `.workbuddy` otherwise).
+ */
+export function sharedConfigDirFor(variant: Pick<WorkBuddyVariant, 'id' | 'sharedConfigDir'> | undefined): string {
+  return variant?.sharedConfigDir ?? (variant?.id === AI_VARIANT.id ? '.workbuddy-ai' : '.workbuddy')
 }

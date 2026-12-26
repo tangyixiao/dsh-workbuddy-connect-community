@@ -72,21 +72,30 @@ describe('variant descriptors', () => {
   it('shares no file, route, or env var between the two', () => {
     // A shared probe file would let one endpoint's observation answer for the
     // same-named model on the other; a shared route would cross the cards.
-    for (const field of ['desktopFilename', 'ownFilename', 'probeFilename', 'statusPath', 'probePath', 'env', 'id'] as const) {
+    for (const field of ['desktopFilename', 'ownFilename', 'probeFilename', 'statusPath', 'probePath', 'env', 'id', 'sharedConfigDir'] as const) {
       const values = WORKBUDDY_VARIANTS.map(variant => variant[field])
       expect(new Set(values).size, `${field} must differ between variants`).toBe(values.length)
     }
   })
 
-  it('reuses the platform probe order when swapping the basename', () => {
-    // Both apps write into the same shared CodeBuddyExtension directory, so only
-    // the filename may differ — the per-platform ordering must survive intact.
+  it('reuses the platform probe order when swapping the shared dir and basename', () => {
+    // Shared 5.13+ locations use each product's config directory (`.workbuddy`
+    // vs `.workbuddy-ai`) and basename; legacy CodeBuddyExtension directories
+    // are shared and differ only by basename.
     const cn = desktopAuthCandidatesFor(CN_VARIANT)
     const ai = desktopAuthCandidatesFor(AI_VARIANT)
     expect(ai).toHaveLength(cn.length)
+    expect(cn[0]).toMatch(/[/\\]\.workbuddy[/\\]auth[/\\]workbuddy-desktop\.info$/)
+    expect(ai[0]).toMatch(/[/\\]\.workbuddy-ai[/\\]auth[/\\]workbuddy-desktop-ai\.info$/)
     for (const [index, path] of ai.entries()) {
       expect(path.endsWith('workbuddy-desktop-ai.info')).toBe(true)
-      expect(cn[index]!.replace(/workbuddy-desktop\.info$/, 'workbuddy-desktop-ai.info')).toBe(path)
+      const isLegacy = path.includes('CodeBuddyExtension')
+      const expected = isLegacy
+        ? cn[index]!.replace(/workbuddy-desktop\.info$/, 'workbuddy-desktop-ai.info')
+        : cn[index]!
+            .replace(/([/\\])\.workbuddy([/\\])/, '$1.workbuddy-ai$2')
+            .replace(/workbuddy-desktop\.info$/, 'workbuddy-desktop-ai.info')
+      expect(expected).toBe(path)
     }
   })
 

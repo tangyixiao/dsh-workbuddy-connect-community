@@ -754,6 +754,14 @@ interface WorkBuddyVariant {
   /** Env var overriding the desktop auth-file location. */
   env: string;
   /**
+   * WorkBuddy 5.13+ per-product shared config directory under `$HOME`
+   * (e.g. `.workbuddy` or `.workbuddy-ai`).
+   *
+   * Optional for source compatibility with externally assembled descriptors;
+   * resolution falls back via {@link sharedConfigDirFor}.
+   */
+  sharedConfigDir?: string;
+  /**
    * How this product's Electron helper is identified and located.
    *
    * Optional for source compatibility: `WorkBuddyVariant` is a public type and
@@ -1117,21 +1125,22 @@ export declare const WORKBUDDY_AUTH_FILE_ENV = "WORKBUDDY_AUTH_FILE";
 export declare function workbuddyOwnAuthPath(): string;
 /**
  * Platform-default candidates for the WorkBuddy desktop app's auth file, in
- * probe order. Windows probes both AppData roots: current builds write under
- * `%LOCALAPPDATA%` (Local), older ones under `%APPDATA%` (Roaming). Linux
+ * probe order. Each scope lists its WorkBuddy 5.13+ shared location first
+ * (`~/.workbuddy/auth` for CN; authoritative once the app has migrated there)
+ * and then the legacy locations this module has always probed: Windows builds
+ * used `%LOCALAPPDATA%` (Local) and older ones `%APPDATA%` (Roaming); Linux
  * probes both XDG bases — most distributions write under the config home,
  * but UOS/deepin builds write under the data home (issue #43), and probing
- * only one silently reads a signed-in app as signed out. WSL probes those
- * same Windows locations through its mounted Windows profile before the
- * native Linux locations.
+ * only one silently reads a signed-in app as signed out. WSL probes the
+ * mounted Windows profile before the native Linux locations.
  */
 export declare function defaultDesktopAuthCandidates(): string[];
 /**
  * The platform-default candidates for one variant, in probe order.
  *
- * Both apps write into the *same* shared `CodeBuddyExtension` auth directory
- * and differ only in the file's basename, so the per-platform ordering above
- * is reused verbatim and just the filename is swapped.
+ * Legacy `CodeBuddyExtension` directories are shared and differ only by
+ * basename; WorkBuddy 5.13+ shared slots live under each product's own config
+ * directory (`.workbuddy` for CN, `.workbuddy-ai` for WorkBuddy AI).
  */
 export declare function desktopAuthCandidatesFor(variant: WorkBuddyVariant): string[];
 /** First platform-default candidate; see {@link defaultDesktopAuthCandidates}. */
