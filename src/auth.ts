@@ -11,7 +11,7 @@
 import { existsSync } from 'node:fs'
 import { readFile, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, join } from 'node:path'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { regionOf } from './upstream.ts'
@@ -27,7 +27,7 @@ import {
 } from './desktop-credential-protection.ts'
 import type { DesktopAuthClassification, DesktopAuthFormat } from './desktop-credential-protection.ts'
 import type { WorkBuddySignedOutReasonCode } from './status-paths.ts'
-import { CN_VARIANT, electronProfileFor, type WorkBuddyVariant } from './variants.ts'
+import { CN_VARIANT, electronProfileFor, sharedConfigDirFor, type WorkBuddyVariant } from './variants.ts'
 import type { WorkBuddyRefreshOutcome } from './upstream.ts'
 import { WorkBuddyAccountError, WorkBuddyAccountStore, workbuddySavedAccountId, type AccountSelection, type AccountSnapshot, type ManualAccountStatus, type SavedAccountSummary, type SavedAccountCapture } from './account-store.ts'
 
@@ -105,7 +105,7 @@ export function workbuddyOwnAuthPath(): string {
   return join(resolveDshHome(), WORKBUDDY_AUTH_FILENAME)
 }
 
-const DESKTOP_AUTH_RELATIVE_PATH = ['CodeBuddyExtension', 'Data', 'Public', 'auth', 'workbuddy-desktop.info'] as const
+const DESKTOP_AUTH_LEGACY_DIR = ['CodeBuddyExtension', 'Data', 'Public', 'auth'] as const
 
 /** Convert a Windows drive path to WSL's conventional `/mnt/<drive>` form. */
 function windowsPathForWsl(value: string | undefined): string | undefined {
@@ -118,59 +118,60 @@ function windowsPathForWsl(value: string | undefined): string | undefined {
 }
 
 /**
- * WorkBuddy auth locations, split by storage generation.
+ * WorkBuddy auth locations for one OS scope, split by storage generation.
  *
  * WorkBuddy 5.13 moved the login file from `CodeBuddyExtension/Data/Public/auth`
- * into its shared config directory (`~/.workbuddy/auth`) and copies the old
- * file there on first start. The legacy copy stays on disk after that
- * migration, so the two groups must stay distinguishable: the migrated slot
- * is authoritative once it has state (see {@link hasDesktopAuthState}).
+ * into each product's shared config directory (`~/.workbuddy/auth` for CN,
+ * `~/.workbuddy-ai/auth` for WorkBuddy AI) and copies the old file there on
+ * first start. The legacy copy stays on disk after that migration, so each
+ * OS scope (Windows vs Linux on WSL) resolves independently: once a scope's
+ * migrated slot has state (see {@link hasDesktopAuthState}), only that slot
+ * is probed for that scope.
  */
-interface DesktopAuthLayout {
-  /** All platform-default candidates in probe order. */
-  ordered: string[]
-  /** The WorkBuddy 5.13+ migrated locations among {@link ordered}. */
-  shared: string[]
+interface DesktopAuthScope {
+  /** The WorkBuddy 5.13+ migrated location for this OS scope. */
+  shared: string
+  /** Pre-5.13 legacy locations for this OS scope, in probe order. */
+  legacy: string[]
 }
 
-/** Windows-side WorkBuddy auth paths as seen from a WSL process. */
-function wslDesktopAuthLayout(home: string): DesktopAuthLayout {
+/** Windows-side WorkBuddy auth scope as seen from a WSL process. */
+function wslDesktopAuthScope(home: string, sharedDir: string, filename: string): DesktopAuthScope {
   const profile = windowsPathForWsl(process.env['USERPROFILE'])
     ?? join('/mnt/c/Users', basename(home))
   const localAppData = windowsPathForWsl(process.env['LOCALAPPDATA'])
     ?? join(profile, 'AppData', 'Local')
   const roamingAppData = windowsPathForWsl(process.env['APPDATA'])
     ?? join(profile, 'AppData', 'Roaming')
-  const shared = join(profile, '.workbuddy', 'auth', 'workbuddy-desktop.info')
   return {
-    ordered: [
-      shared,
-      join(localAppData, ...DESKTOP_AUTH_RELATIVE_PATH),
-      join(roamingAppData, ...DESKTOP_AUTH_RELATIVE_PATH),
+    shared: join(profile, sharedDir, 'auth', filename),
+    legacy: [
+      join(localAppData, ...DESKTOP_AUTH_LEGACY_DIR, filename),
+      join(roamingAppData, ...DESKTOP_AUTH_LEGACY_DIR, filename),
     ],
-    shared: [shared],
   }
 }
 
-/** Platform-default WorkBuddy auth locations, split by storage generation. */
-function desktopAuthLayout(): DesktopAuthLayout {
+/** Platform-default WorkBuddy auth scopes for one variant (CN when omitted). */
+function desktopAuthScopesFor(variant?: WorkBuddyVariant): DesktopAuthScope[] {
   const home = homedir()
-  const shared = join(home, '.workbuddy', 'auth', 'workbuddy-desktop.info')
+  const sharedDir = sharedConfigDirFor(variant)
+  const filename = variant?.desktopFilename ?? 'workbuddy-desktop.info'
+  const shared = join(home, sharedDir, 'auth', filename)
   if (process.platform === 'darwin') {
-    return {
-      ordered: [shared, join(home, 'Library', 'Application Support', 'CodeBuddyExtension', 'Data', 'Public', 'auth', 'workbuddy-desktop.info')],
-      shared: [shared],
-    }
+    return [{
+      shared,
+      legacy: [join(home, 'Library', 'Application Support', ...DESKTOP_AUTH_LEGACY_DIR, filename)],
+    }]
   }
   if (process.platform === 'win32') {
-    return {
-      ordered: [
-        shared,
-        join(home, 'AppData', 'Local', 'CodeBuddyExtension', 'Data', 'Public', 'auth', 'workbuddy-desktop.info'),
-        join(home, 'AppData', 'Roaming', 'CodeBuddyExtension', 'Data', 'Public', 'auth', 'workbuddy-desktop.info'),
+    return [{
+      shared,
+      legacy: [
+        join(home, 'AppData', 'Local', ...DESKTOP_AUTH_LEGACY_DIR, filename),
+        join(home, 'AppData', 'Roaming', ...DESKTOP_AUTH_LEGACY_DIR, filename),
       ],
-      shared: [shared],
-    }
+    }]
   }
   if (process.platform === 'linux') {
     // An XDG override is adopted only as a non-empty absolute path; an
@@ -179,33 +180,31 @@ function desktopAuthLayout(): DesktopAuthLayout {
     const configHome = xdgBase('XDG_CONFIG_HOME', join(home, '.config'))
     const dataHome = xdgBase('XDG_DATA_HOME', join(home, '.local', 'share'))
     // Config home first, keeping the probe order existing installs hit.
-    const legacy = [
-      join(configHome, ...DESKTOP_AUTH_RELATIVE_PATH),
-      join(dataHome, ...DESKTOP_AUTH_RELATIVE_PATH),
-    ]
-    if (!isWsl()) return { ordered: [shared, ...legacy], shared: [shared] }
-    const windows = wslDesktopAuthLayout(home)
-    return {
-      ordered: [...windows.ordered, shared, ...legacy],
-      shared: [...windows.shared, shared],
+    const linuxScope: DesktopAuthScope = {
+      shared,
+      legacy: dedupeCandidates([
+        join(configHome, ...DESKTOP_AUTH_LEGACY_DIR, filename),
+        join(dataHome, ...DESKTOP_AUTH_LEGACY_DIR, filename),
+      ]),
     }
+    return isWsl() ? [wslDesktopAuthScope(home, sharedDir, filename), linuxScope] : [linuxScope]
   }
-  return { ordered: [], shared: [] }
+  return []
 }
 
 /**
  * Platform-default candidates for the WorkBuddy desktop app's auth file, in
- * probe order. Each platform probes its WorkBuddy 5.13+ shared location first
- * (it is authoritative once the app has migrated there) and then the legacy
- * locations this module has always probed: Windows builds used
- * `%LOCALAPPDATA%` (Local) and older ones `%APPDATA%` (Roaming); Linux
+ * probe order. Each scope lists its WorkBuddy 5.13+ shared location first
+ * (`~/.workbuddy/auth` for CN; authoritative once the app has migrated there)
+ * and then the legacy locations this module has always probed: Windows builds
+ * used `%LOCALAPPDATA%` (Local) and older ones `%APPDATA%` (Roaming); Linux
  * probes both XDG bases — most distributions write under the config home,
  * but UOS/deepin builds write under the data home (issue #43), and probing
  * only one silently reads a signed-in app as signed out. WSL probes the
  * mounted Windows profile before the native Linux locations.
  */
 export function defaultDesktopAuthCandidates(): string[] {
-  return dedupeCandidates(desktopAuthLayout().ordered)
+  return dedupeCandidates(desktopAuthScopesFor().flatMap(scope => [scope.shared, ...scope.legacy]))
 }
 
 /**
@@ -233,20 +232,14 @@ function dedupeCandidates(candidates: readonly string[]): string[] {
 }
 
 /**
- * The platform-default auth layout for one variant. Both products use the
- * same directories and differ only in the file's basename, so the layout is
- * reused verbatim and just the filename is swapped.
+ * The platform-default candidates for one variant, in probe order.
+ *
+ * Legacy `CodeBuddyExtension` directories are shared and differ only by
+ * basename; WorkBuddy 5.13+ shared slots live under each product's own config
+ * directory (`.workbuddy` for CN, `.workbuddy-ai` for WorkBuddy AI).
  */
-function desktopAuthLayoutFor(variant: WorkBuddyVariant | undefined): DesktopAuthLayout {
-  const layout = desktopAuthLayout()
-  if (variant === undefined) return layout
-  const rename = (paths: string[]): string[] => paths.map(path => join(dirname(path), variant.desktopFilename))
-  return { ordered: rename(layout.ordered), shared: rename(layout.shared) }
-}
-
-/** The platform-default candidates for one variant, in probe order. */
 export function desktopAuthCandidatesFor(variant: WorkBuddyVariant): string[] {
-  return dedupeCandidates(desktopAuthLayoutFor(variant).ordered)
+  return dedupeCandidates(desktopAuthScopesFor(variant).flatMap(scope => [scope.shared, ...scope.legacy]))
 }
 
 /** First platform-default candidate; see {@link defaultDesktopAuthCandidates}. */
@@ -401,12 +394,16 @@ export class WorkBuddyCredentialStore {
     const explicit = this.desktopPathOverride
       ?? (fromEnv !== undefined && fromEnv.trim() !== '' ? fromEnv : undefined)
     if (explicit !== undefined) return [explicit]
-    // WorkBuddy 5.13 copies the login file into `~/.workbuddy/auth` and leaves
-    // the legacy copy on disk. Once the migrated slot has state it is the only
-    // file the app reads: probe only that slot so a sign-out in the current
-    // app cannot fall back to the old token the app already discarded.
-    const { ordered, shared } = desktopAuthLayoutFor(this.variant)
-    return shared.some(hasDesktopAuthState) ? shared : ordered.filter(path => !shared.includes(path))
+    // WorkBuddy 5.13 copies the login file into each product's shared config
+    // directory (`.workbuddy` or `.workbuddy-ai`) and leaves the legacy copy
+    // on disk. Resolve each OS scope independently so a migrated + signed-out
+    // side cannot fall back to its own stale legacy token, while on WSL an
+    // unmigrated opposite side can still fall back to its legacy location.
+    return dedupeCandidates(
+      desktopAuthScopesFor(this.variant).flatMap(scope =>
+        hasDesktopAuthState(scope.shared) ? [scope.shared] : scope.legacy,
+      ),
+    )
   }
 
   private resolveDesktopPath(): string | undefined {

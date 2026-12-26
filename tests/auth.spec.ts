@@ -324,6 +324,63 @@ describe('Windows default desktop path probing', () => {
     })
   })
 
+  it('uses .workbuddy-ai for WorkBuddy AI and is not suppressed by CN migration state', async () => {
+    const { home, shared: cnShared } = await fakeWindowsHome()
+    const aiShared = join(home, '.workbuddy-ai', 'auth', 'workbuddy-desktop-ai.info')
+    const aiLocal = join(home, 'AppData', 'Local', 'CodeBuddyExtension', 'Data', 'Public', 'auth', 'workbuddy-desktop-ai.info')
+    const aiDoc = (token: string): string => JSON.stringify({
+      auth: { accessToken: token, refreshToken: 'rt', expiresAt: Date.now() + 3600_000, domain: 'www.workbuddy.ai' },
+      account: { uid: 'uid-ai', nickname: 'AI User' },
+    })
+    await mkdir(join(cnShared, '..'), { recursive: true })
+    await writeFile(`${cnShared}.migrated`, '{"version":1,"result":"copied"}')
+    await mkdir(join(aiLocal, '..'), { recursive: true })
+    await writeFile(aiLocal, aiDoc('at-ai-legacy'))
+    await asWindows(home, async () => {
+      const store = new WorkBuddyCredentialStore({
+        variant: AI_VARIANT,
+        ownPath: join(home, 'ai-own.json'),
+        refresh: async credential => ({ accessToken: credential.accessToken }),
+      })
+      // AI has not migrated yet, so CN's marker must not suppress AI's legacy file.
+      await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'at-ai-legacy', source: 'desktop' })
+      expect(store.desktopAuthPath()).toBe(aiLocal)
+
+      // Once the AI shared file exists, it wins over the legacy copy.
+      await mkdir(join(aiShared, '..'), { recursive: true })
+      await writeFile(aiShared, aiDoc('at-ai-shared'))
+      await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'at-ai-shared', source: 'desktop' })
+      expect(store.desktopAuthPath()).toBe(aiShared)
+    })
+  })
+
+  it('suppresses stale AI legacy fallback when .workbuddy-ai has .migrated or .logged-out', async () => {
+    const { home } = await fakeWindowsHome()
+    const aiShared = join(home, '.workbuddy-ai', 'auth', 'workbuddy-desktop-ai.info')
+    const aiLocal = join(home, 'AppData', 'Local', 'CodeBuddyExtension', 'Data', 'Public', 'auth', 'workbuddy-desktop-ai.info')
+    await mkdir(join(aiShared, '..'), { recursive: true })
+    await mkdir(join(aiLocal, '..'), { recursive: true })
+    await writeFile(aiLocal, JSON.stringify({
+      auth: { accessToken: 'at-ai-stale', refreshToken: 'rt', expiresAt: Date.now() + 3600_000, domain: 'www.workbuddy.ai' },
+      account: { uid: 'uid-ai', nickname: 'AI User' },
+    }))
+    await asWindows(home, async () => {
+      for (const suffix of ['.migrated', '.logged-out']) {
+        const marker = `${aiShared}${suffix}`
+        await writeFile(marker, 'marker')
+        const store = new WorkBuddyCredentialStore({
+          variant: AI_VARIANT,
+          ownPath: join(home, `ai-own-${suffix.slice(1)}.json`),
+          refresh: async credential => ({ accessToken: credential.accessToken }),
+        })
+        await expect(store.current()).resolves.toBeUndefined()
+        expect(store.desktopAuthPath()).toBe(aiShared)
+        await expect(store.status()).resolves.toMatchObject({ state: 'signed-out' })
+        await rm(marker, { force: true })
+      }
+    })
+  })
+
   it('reads the Local AppData file when only it exists', async () => {
     const { home, local, roaming } = await fakeWindowsHome()
     await mkdir(join(local, '..'), { recursive: true })
@@ -406,7 +463,7 @@ describe('WSL default desktop path probing', () => {
 
   async function asWsl<T>(options: {
     home: string
-    env?: Partial<Record<'APPDATA' | 'LOCALAPPDATA' | 'USERPROFILE', string>>
+    env?: Partial<Record<'APPDATA' | 'LOCALAPPDATA' | 'USERPROFILE' | 'XDG_CONFIG_HOME' | 'XDG_DATA_HOME', string>>
   }, run: () => Promise<T>): Promise<T> {
     const savedPlatform = process.platform
     const managedEnv = [
@@ -515,11 +572,11 @@ async function asLinux<T>(options: {
     })
   })
 
-  it('swaps only the basename for the AI variant and still honors the env override', async () => {
+  it('uses .workbuddy-ai and the AI basename for the AI variant and still honors the env override', async () => {
     await asLinux({ home: '/home/alice' }, async () => {
       const aiTail = join('CodeBuddyExtension', 'Data', 'Public', 'auth', 'workbuddy-desktop-ai.info')
       expect(desktopAuthCandidatesFor(AI_VARIANT)).toEqual([
-        join('/home/alice', join('.workbuddy', 'auth', 'workbuddy-desktop-ai.info')),
+        join('/home/alice', join('.workbuddy-ai', 'auth', 'workbuddy-desktop-ai.info')),
         join('/home/alice/.config', aiTail),
         join('/home/alice/.local/share', aiTail),
       ])
@@ -531,6 +588,65 @@ async function asLinux<T>(options: {
         refresh: async credential => ({ accessToken: credential.accessToken }),
       })
       expect(store.desktopAuthPath()).toBe('/explicit/ai-credential.info')
+    })
+  })
+
+  it('uses .workbuddy-ai for both Windows and Linux scopes on WSL', async () => {
+    await asWsl({ home: '/home/alice' }, async () => {
+      const aiTail = join('CodeBuddyExtension', 'Data', 'Public', 'auth', 'workbuddy-desktop-ai.info')
+      const aiSharedTail = join('.workbuddy-ai', 'auth', 'workbuddy-desktop-ai.info')
+      expect(desktopAuthCandidatesFor(AI_VARIANT)).toEqual([
+        join('/mnt/c/Users/alice', aiSharedTail),
+        join('/mnt/c/Users/alice/AppData/Local', aiTail),
+        join('/mnt/c/Users/alice/AppData/Roaming', aiTail),
+        join('/home/alice', aiSharedTail),
+        join('/home/alice/.config', aiTail),
+        join('/home/alice/.local/share', aiTail),
+      ])
+    })
+  })
+
+  // Windows-gated: mirrors the WSL round-trip test below (POSIX paths).
+  it.skipIf(process.platform === 'win32')('isolates migration state per OS scope on WSL', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wb-wsl-scopes-'))
+    CLEANUP.push(() => rm(root, { recursive: true, force: true }))
+    const windowsProfile = join(root, 'win-alice')
+    const linuxHome = join(root, 'linux-alice')
+    const configHome = join(linuxHome, '.config')
+    const dataHome = join(linuxHome, '.local', 'share')
+    const winShared = join(windowsProfile, SHARED_AUTH_TAIL)
+    const winLocal = join(windowsProfile, 'AppData', 'Local', AUTH_TAIL)
+    const linuxShared = join(linuxHome, SHARED_AUTH_TAIL)
+    const linuxConfig = join(configHome, AUTH_TAIL)
+
+    await mkdir(join(winShared, '..'), { recursive: true })
+    await mkdir(join(winLocal, '..'), { recursive: true })
+    await mkdir(join(linuxConfig, '..'), { recursive: true })
+    await writeFile(`${winShared}.migrated`, '{"version":1,"result":"copied"}')
+    await writeFile(winLocal, nestedDoc(Date.now() + 3600_000))
+    await writeFile(linuxConfig, JSON.stringify({
+      auth: { accessToken: 'at-linux-legacy', refreshToken: 'rt', expiresAt: Date.now() + 3600_000, domain: 'www.codebuddy.cn' },
+      account: { uid: 'u-linux', nickname: 'Linux' },
+    }))
+
+    await asWsl({
+      home: linuxHome,
+      env: { USERPROFILE: windowsProfile, XDG_CONFIG_HOME: configHome, XDG_DATA_HOME: dataHome },
+    }, async () => {
+      const store = new WorkBuddyCredentialStore({
+        ownPath: join(root, 'own.json'),
+        refresh: async credential => ({ accessToken: credential.accessToken }),
+      })
+      // Windows migrated + signed out must suppress only Windows legacy, not Linux legacy.
+      await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'at-linux-legacy', source: 'desktop' })
+      await expect(store.resolvedDesktopAuthPath()).resolves.toBe(linuxConfig)
+
+      // Conversely, a Linux .migrated marker suppresses only Linux legacy.
+      await rm(`${winShared}.migrated`, { force: true })
+      await mkdir(join(linuxShared, '..'), { recursive: true })
+      await writeFile(`${linuxShared}.migrated`, '{"version":1,"result":"copied"}')
+      await expect(store.resolve()).resolves.toMatchObject({ accessToken: 'at', source: 'desktop' })
+      await expect(store.resolvedDesktopAuthPath()).resolves.toBe(winLocal)
     })
   })
 
