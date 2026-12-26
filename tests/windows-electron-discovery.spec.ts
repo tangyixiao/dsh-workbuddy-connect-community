@@ -911,4 +911,120 @@ describe('WorkBuddy 5.12.3+ launcher and versions/<ver>/ layout (#57)', () => {
     await expect(keyProvider.protectorKeyFor([KEY_ID])).resolves.toEqual(KEY)
     expect(keyProvider.helperPath()).toBe(appExe)
   })
+
+  it('redirects explicit WORKBUDDY_ELECTRON_BIN pointing at a 5.12.3+ root launcher to versions/<ver>/<exe>', async () => {
+    const installRoot = join(root, 'ExplicitLauncher')
+    const launcherPath = join(installRoot, 'WorkBuddy.exe')
+    const versionDir = join(installRoot, 'versions', '5.13.2')
+    await mkdir(installRoot, { recursive: true })
+    await writeFile(launcherPath, '#!/bin/sh\n', { mode: 0o755 })
+    const appExe = await windowsCandidate('WorkBuddy-app.exe', { installRoot: versionDir, version: '37.10.3-43' })
+    await writeFile(
+      join(versionDir, '.versioned-layout-complete.json'),
+      JSON.stringify({ version: '5.13.2', executable: 'WorkBuddy-app.exe' }),
+    )
+    vi.stubEnv(WORKBUDDY_ELECTRON_BIN_ENV, launcherPath)
+    const calls: string[] = []
+    const keyProvider = new WorkBuddyAtRestKeyProvider({
+      product: electronProfileFor(CN_VARIANT),
+      discovery: 'windows-workbuddy',
+      platform: 'win32',
+      windowsTools: fakeWindowsTools('', { calls, fail: true }),
+      spawnHelper: async () => PAYLOAD_TEXT,
+    })
+    expect(await keyProvider.installationPath()).toBe(appExe)
+    await expect(keyProvider.protectorKeyFor([KEY_ID])).resolves.toEqual(KEY)
+    expect(keyProvider.helperPath()).toBe(appExe)
+    expect(calls).toEqual([])
+  })
+
+  it('redirects Windows registry user env pointing at a 5.12.3+ root launcher to versions/<ver>/<exe>', async () => {
+    const installRoot = join(root, 'UserEnvLauncher')
+    const launcherPath = join(installRoot, 'WorkBuddy.exe')
+    const versionDir = join(installRoot, 'versions', '5.13.2')
+    await mkdir(installRoot, { recursive: true })
+    await writeFile(launcherPath, '#!/bin/sh\n', { mode: 0o755 })
+    const appExe = await windowsCandidate('WorkBuddy-app.exe', { installRoot: versionDir, version: '37.10.3-43' })
+    await writeFile(
+      join(versionDir, '.versioned-layout-complete.json'),
+      JSON.stringify({ version: '5.13.2', executable: 'WorkBuddy-app.exe' }),
+    )
+    const userEnvReader = vi.fn(async () => launcherPath)
+    const calls: string[] = []
+    const keyProvider = new WorkBuddyAtRestKeyProvider({
+      product: electronProfileFor(CN_VARIANT),
+      discovery: 'windows-workbuddy',
+      platform: 'win32',
+      defaultElectronPath: undefined,
+      windowsTools: fakeWindowsTools('', { calls, fail: true }),
+      readWindowsUserEnv: userEnvReader,
+      spawnHelper: async () => PAYLOAD_TEXT,
+    })
+    await expect(keyProvider.protectorKeyFor([KEY_ID])).resolves.toEqual(KEY)
+    expect(keyProvider.helperPath()).toBe(appExe)
+    expect(userEnvReader).toHaveBeenCalledTimes(1)
+    expect(calls).toEqual([])
+  })
+
+  it('preserves direct WorkBuddy-app.exe, classic single-root WorkBuddy.exe, and custom exe explicit paths unchanged', async () => {
+    const versionDir = join(root, 'DirectApp', 'versions', '5.13.2')
+    const directApp = await windowsCandidate('WorkBuddy-app.exe', { installRoot: versionDir, version: '37.10.3-43' })
+    const classic = await windowsCandidate('WorkBuddy.exe', { installRoot: join(root, 'Classic') })
+    const customDir = join(root, 'CustomWrapper')
+    await mkdir(customDir, { recursive: true })
+    const customExe = join(customDir, 'MyWrapper.exe')
+    await writeFile(customExe, '#!/bin/sh\n', { mode: 0o755 })
+
+    for (const explicit of [directApp, classic, customExe]) {
+      vi.stubEnv(WORKBUDDY_ELECTRON_BIN_ENV, explicit)
+      const keyProvider = new WorkBuddyAtRestKeyProvider({
+        product: electronProfileFor(CN_VARIANT),
+        discovery: 'windows-workbuddy',
+        platform: 'win32',
+        windowsTools: fakeWindowsTools('', { fail: true }),
+        spawnHelper: async () => PAYLOAD_TEXT,
+      })
+      expect(await keyProvider.installationPath()).toBe(explicit)
+      expect(keyProvider.helperPath()).toBe(explicit)
+    }
+  })
+
+  it('still rejects missing explicit WORKBUDDY_ELECTRON_BIN with electron-path-invalid without discovery fallback', async () => {
+    const missing = join(root, 'MissingWorkBuddy', 'WorkBuddy.exe')
+    const candidate = await windowsCandidate('WorkBuddy.exe')
+    vi.stubEnv(WORKBUDDY_ELECTRON_BIN_ENV, missing)
+    const calls: string[] = []
+    const keyProvider = new WorkBuddyAtRestKeyProvider({
+      product: electronProfileFor(CN_VARIANT),
+      discovery: 'windows-workbuddy',
+      platform: 'win32',
+      windowsTools: fakeWindowsTools(registryOutput([{ name: 'WorkBuddy 5.13.2', icon: `"${candidate},0"` }]), { calls }),
+      spawnHelper: async () => PAYLOAD_TEXT,
+    })
+    await expect(keyProvider.protectorKeyFor([KEY_ID])).rejects.toMatchObject({ reasonCode: 'electron-path-invalid' })
+    expect(calls).toEqual([])
+  })
+
+  it('redirects explicit Windows root launcher under WSL interop to versions/<ver>/<exe>', async () => {
+    const installRoot = join(root, 'WslLauncher')
+    const launcherPath = join(installRoot, 'WorkBuddy.exe')
+    const versionDir = join(installRoot, 'versions', '5.13.2')
+    await mkdir(installRoot, { recursive: true })
+    await writeFile(launcherPath, '#!/bin/sh\n', { mode: 0o755 })
+    const appExe = await windowsCandidate('WorkBuddy-app.exe', { installRoot: versionDir, version: '37.10.3-43' })
+    await writeFile(
+      join(versionDir, '.versioned-layout-complete.json'),
+      JSON.stringify({ version: '5.13.2', executable: 'WorkBuddy-app.exe' }),
+    )
+    const keyProvider = new WorkBuddyAtRestKeyProvider({
+      product: electronProfileFor(CN_VARIANT),
+      platform: 'linux',
+      electronPath: launcherPath,
+      wsl: () => true,
+      spawnHelper: async () => PAYLOAD_TEXT,
+    })
+    expect(await keyProvider.installationPath()).toBe(appExe)
+    await expect(keyProvider.protectorKeyFor([KEY_ID])).resolves.toEqual(KEY)
+    expect(keyProvider.helperPath()).toBe(appExe)
+  })
 })

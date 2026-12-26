@@ -1131,6 +1131,13 @@ export class WorkBuddyAtRestKeyProvider {
    * a different app.
    */
   private readonly explicitPath: string | undefined
+  /**
+   * The effective binary resolved from `explicitPath` when a configured
+   * Windows 5.12.3+ root launcher redirected to `versions/<ver>/<exe>`.
+   * Stays `undefined` until resolution runs so the constructor remains
+   * I/O-free.
+   */
+  private resolvedExplicitPath: string | undefined
   private readonly product: WorkBuddyElectronProduct
   private readonly defaultPath: string | undefined
   private readonly discovery: WorkBuddyElectronDiscovery
@@ -1196,7 +1203,7 @@ export class WorkBuddyAtRestKeyProvider {
    * any resolution has happened).
    */
   helperPath(): string | undefined {
-    if (this.explicitPath !== undefined) return this.explicitPath
+    if (this.explicitPath !== undefined) return this.resolvedExplicitPath ?? this.explicitPath
     if (this.discovery === 'none') return undefined
     return this.discoveredPath ?? this.defaultPath
   }
@@ -1300,6 +1307,26 @@ export class WorkBuddyAtRestKeyProvider {
    * discovery runs only for a provider that was configured for it, and only
    * after explicit process and Windows registry configuration, then the platform default, have been tried.
    */
+  /**
+   * Redirect a configured Windows 5.12.3+ root launcher (`WorkBuddy.exe`
+   * beside `versions/<ver>/<exe>`, without its own `version` and
+   * `resources/app.asar`) to the versioned Electron binary. Classic
+   * single-root installs, direct `WorkBuddy-app.exe` paths, custom wrappers,
+   * and non-Windows paths are returned unchanged. Also applies under
+   * WSL→Windows interop when the configured helper is a `.exe` binary.
+   */
+  private resolveConfiguredWindowsLauncher(candidate: string): string {
+    const isWindowsBinary = this.platform === 'win32'
+      || (this.wsl() && /\.exe$/iu.test(candidate))
+    if (!isWindowsBinary) return candidate
+    const effectivePlatform: NodeJS.Platform = 'win32'
+    const direct = inspectWindowsElectronCandidate(candidate, effectivePlatform, this.product.windows.exeBasename)
+    if (direct !== undefined) return direct === 'unresolved' ? candidate : direct.electronPath
+    const versioned = resolveVersionedWindowsCandidate(candidate, effectivePlatform, this.product.windows.exeBasename)
+    if (versioned !== undefined && versioned !== 'unresolved') return versioned.electronPath
+    return candidate
+  }
+
   private async resolveElectronPath(): Promise<string> {
     if (this.explicitPath !== undefined) {
       if (!isExecutable(this.explicitPath)) {
@@ -1309,7 +1336,9 @@ export class WorkBuddyAtRestKeyProvider {
           + ` check ${this.product.envVar} or unset it to let the plugin look for the app itself`,
         )
       }
-      return this.explicitPath
+      const resolved = this.resolveConfiguredWindowsLauncher(this.explicitPath)
+      this.resolvedExplicitPath = resolved
+      return resolved
     }
     if (this.discovery === 'none') {
       // A platform without a verified layout: "not configured", never "we
@@ -1333,8 +1362,9 @@ export class WorkBuddyAtRestKeyProvider {
             + ` check ${this.product.envVar} or unset it to let the plugin look for the app itself`,
           )
         }
-        this.discoveredPath = configured
-        return configured
+        const resolved = this.resolveConfiguredWindowsLauncher(configured)
+        this.discoveredPath = resolved
+        return resolved
       }
     }
     if (this.defaultPath !== undefined) {

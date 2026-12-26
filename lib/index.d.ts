@@ -952,6 +952,13 @@ declare class WorkBuddyAtRestKeyProvider {
    * a different app.
    */
   private readonly explicitPath;
+  /**
+   * The effective binary resolved from `explicitPath` when a configured
+   * Windows 5.12.3+ root launcher redirected to `versions/<ver>/<exe>`.
+   * Stays `undefined` until resolution runs so the constructor remains
+   * I/O-free.
+   */
+  private resolvedExplicitPath;
   private readonly product;
   private readonly defaultPath;
   private readonly discovery;
@@ -1023,6 +1030,15 @@ declare class WorkBuddyAtRestKeyProvider {
    * discovery runs only for a provider that was configured for it, and only
    * after explicit process and Windows registry configuration, then the platform default, have been tried.
    */
+  /**
+   * Redirect a configured Windows 5.12.3+ root launcher (`WorkBuddy.exe`
+   * beside `versions/<ver>/<exe>`, without its own `version` and
+   * `resources/app.asar`) to the versioned Electron binary. Classic
+   * single-root installs, direct `WorkBuddy-app.exe` paths, custom wrappers,
+   * and non-Windows paths are returned unchanged. Also applies under
+   * WSL→Windows interop when the configured helper is a `.exe` binary.
+   */
+  private resolveConfiguredWindowsLauncher;
   private resolveElectronPath;
   /**
    * Resolve this product's app through Spotlight, then prove each candidate's
