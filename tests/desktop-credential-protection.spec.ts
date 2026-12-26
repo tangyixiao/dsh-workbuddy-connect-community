@@ -187,8 +187,13 @@ describe('field decryption', () => {
 })
 
 describe('at-rest payload validation', () => {
-  it('accepts the 5.6 payload shape', () => {
+  it('accepts the 5.6 payload shape and WorkBuddy 5.13.2 payload with atRestDeveloperPublicKey', () => {
     expect(parseAtRestPayload(PAYLOAD_TEXT)).toEqual({ atRestSecretKey: SECRET })
+    expect(parseAtRestPayload(JSON.stringify({
+      version: 1,
+      atRestSecretKey: SECRET,
+      atRestDeveloperPublicKey: Buffer.alloc(32, 2).toString('base64'),
+    }))).toEqual({ atRestSecretKey: SECRET })
   })
   it('rejects unparsable, wrong-version, non-canonical, wrong-size, and all-zero secrets', () => {
     expect(parseAtRestPayload('garbage')).toBeUndefined()
