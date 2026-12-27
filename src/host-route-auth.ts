@@ -59,12 +59,13 @@ function refusalFor(req: IncomingMessage, ctx: Context): 401 | 403 | undefined {
     } else {
       return 401
     }
-    // On DSH 0.3.0+ (Cordis 4.2), calling `connection.admit(req)` through an
+    // On DSH 0.3.0+ (Cordis 4.2/4.3), calling `connection.admit(req)` through an
     // injected `connection` proxy throws `cannot get property "connection.authentication" without inject`
-    // unless `connection.authentication` was injected too. Try `connection.admit(req)`
-    // first (preserving 0.2.x hosts, disposed checks, and spies), and fall back to
-    // reflective `ctx.get('connection.authentication').authenticate(req)` only on
-    // that exact Cordis proxy error after `isTrustedRequest(req)` passed.
+    // (or `connection:authentication` on Cordis 4.3+) unless that associated service
+    // was injected too. Try `connection.admit(req)` first (preserving 0.2.x hosts,
+    // disposed checks, and spies), and fall back to reflective
+    // `ctx.get('connection:authentication') ?? ctx.get('connection.authentication')`
+    // only on that exact Cordis proxy error after `isTrustedRequest(req)` passed.
     let admission: unknown
     try {
       admission = connection.admit!(req)
@@ -72,10 +73,17 @@ function refusalFor(req: IncomingMessage, ctx: Context): 401 | 403 | undefined {
       if (
         useDsh03Auth
         && error instanceof Error
-        && error.message.includes('connection.authentication')
+        && (error.message.includes('connection:authentication') || error.message.includes('connection.authentication'))
         && error.message.includes('without inject')
       ) {
-        const authService = (ctx.get as (service: string) => unknown)('connection.authentication') as HostAuthenticationGate | undefined
+        const getService = ctx.get as (service: string) => unknown
+        let authService: HostAuthenticationGate | undefined
+        try {
+          authService = getService('connection:authentication') as HostAuthenticationGate | undefined
+        } catch {}
+        if (authService === undefined) {
+          authService = getService('connection.authentication') as HostAuthenticationGate | undefined
+        }
         if (typeof authService?.authenticate !== 'function') return 401
         admission = authService.authenticate(req)
       } else {
