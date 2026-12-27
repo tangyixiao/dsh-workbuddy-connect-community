@@ -285,6 +285,26 @@ describe('Host policy contract on every registered WorkBuddy HTTP route', () => 
     expect(await runReq({ cookie, origin: app.origin })).toBe(200)
   })
 
+  it('falls back to connection:authentication on Cordis 4.3+ colon-key proxy errors', async () => {
+    const auth = { authenticate: vi.fn(() => ({ peer: { principal: { kind: 'owner' } } })) }
+    const connection = {
+      isTrustedRequest: () => true,
+      admit: () => { throw new Error('cannot get property "connection:authentication" without inject') },
+    }
+    const get = vi.fn((name: string) => {
+      if (name === 'connection') return connection
+      if (name === 'connection:authentication') return auth
+      return undefined
+    })
+    const work = vi.fn(async (_req: IncomingMessage, res: ServerResponse) => { res.writeHead(200); res.end('ok') })
+    const handler = withWorkBuddyHostAuth({ get } as unknown as Context, work)
+    let status = 0
+    await handler({ headers: { host: '127.0.0.1:1234' } } as IncomingMessage, { setHeader: vi.fn(), writeHead: (code: number) => { status = code }, end: vi.fn() } as unknown as ServerResponse)
+    expect(status).toBe(200)
+    expect(auth.authenticate).toHaveBeenCalledOnce()
+    expect(work).toHaveBeenCalledOnce()
+  })
+
   it('authenticates the registered update route before any registry fetch', async () => {
     const app = await mount()
     const path = [...app.routes.keys()].find(path => path.endsWith('/update'))!
